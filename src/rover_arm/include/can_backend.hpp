@@ -29,6 +29,7 @@ namespace rover_arm
             sensor_msgs::msg::JointState get_feedback() override;
             bool is_healthy() override;
             void home() override;
+            void stop() override;
 
         private:
             rclcpp::Node * node_;

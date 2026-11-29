@@ -40,4 +40,11 @@ namespace rover_arm
     {
         throw std::runtime_error("CANBackend::home — NOT YET IMPLEMENTED");
     }
+
+    void CANBackend::stop()
+{
+    throw std::runtime_error(
+        "CANBackend::stop — NOT YET IMPLEMENTED"
+    );
+}
 } // namespace rover_arm

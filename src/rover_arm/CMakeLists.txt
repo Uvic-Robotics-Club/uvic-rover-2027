@@ -19,6 +19,8 @@ find_package(std_msgs REQUIRED)
 find_package(tinyxml2_vendor REQUIRED)
 find_package(TinyXML2 REQUIRED)
 find_package(ament_index_cpp REQUIRED)
+find_package(std_srvs REQUIRED)
+find_package(diagnostic_msgs REQUIRED)
 
 #=====================================
 # Include directories
@@ -65,6 +67,8 @@ ament_target_dependencies(arm_control_node
   rclcpp
   sensor_msgs
   std_msgs
+  std_srvs
+  diagnostic_msgs
 )
 
 #=====================================

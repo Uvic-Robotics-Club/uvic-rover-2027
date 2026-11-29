@@ -5,11 +5,17 @@
 #include "arm_hal.hpp"
 #include "sim_backend.hpp"
 #include "can_backend.hpp"
+#include <std_srvs/srv/trigger.hpp>
 
 #include <memory>
 #include <string>
 #include <vector>
 #include <chrono>
+
+
+#include <diagnostic_msgs/msg/diagnostic_array.hpp>
+#include <diagnostic_msgs/msg/diagnostic_status.hpp>
+#include <diagnostic_msgs/msg/key_value.hpp>
 
 using namespace std::chrono_literals; // allows "50ms" syntax
 
@@ -40,6 +46,10 @@ namespace rover_arm
                 // ===============================
                 // Parameters
                 // ===============================
+
+                // Initialize the watchdog timer to the current time
+                last_command_time_ = std::chrono::steady_clock::now();
+
 
                 // Declare parameters with defaults.
                 this->declare_parameter<std::string>("backend", "sim");
@@ -74,6 +84,11 @@ namespace rover_arm
                 // /arm/healthy - simple bool indicating whether all motors are healthy
                 health_pub_ = this->create_publisher<std_msgs::msg::Bool>("/arm/healthy", 10);
 
+
+                diagnostics_pub_ = this->create_publisher<
+                    diagnostic_msgs::msg::DiagnosticArray
+                >("/diagnostics", 10);
+
                 // ================================
                 // Subscribers
                 // ================================
@@ -91,6 +106,22 @@ namespace rover_arm
                     10,
                     std::bind(&ArmControlNode::on_cmd_joint_relative, this, std::placeholders::_1)
                 );
+
+                // /system/estop - incoming software E-Stop signal
+                estop_sub_ = this->create_subscription<std_msgs::msg::Bool>(
+                    "/system/estop",
+                    10,
+                    std::bind(&ArmControlNode::on_estop, this, std::placeholders::_1)
+                );
+
+                //this will implement a service to clear the estop latch, which will be called by the estop node when the estop is cleared
+                clear_estop_srv_ = this->create_service<std_srvs::srv::Trigger>(
+                    "~/clear_estop",
+                    std::bind(&ArmControlNode::on_clear_estop, 
+                        this, 
+                        std::placeholders::_1, 
+                        std::placeholders::_2)
+                );
                 
                 // ================================
                 // Feedback timer
@@ -105,6 +136,14 @@ namespace rover_arm
                     std::bind(&ArmControlNode::publish_feedback, this)
                 );
 
+
+                
+                // Check watchdog every 200ms
+                watchdog_timer_ = this->create_wall_timer(
+                10ms,
+                std::bind(&ArmControlNode::check_watchdog, this)
+                );
+
                 RCLCPP_INFO(
                     get_logger(), 
                     "ArmControlNode ready (backend=%s, rate=%.0f Hz)", 
@@ -114,12 +153,84 @@ namespace rover_arm
             }
 
         private:
+            // ================================
+            // Callback: incoming E-Stop signal
+            // ================================
+
+            void on_estop(const std_msgs::msg::Bool::SharedPtr msg){
+                // Remember whether the E-Stop signal is currently active
+                estop_signal_active_ = msg->data;
+
+            // If the signal is released, keep the latch active
+                if (!msg->data)
+                {
+                    RCLCPP_INFO(get_logger(), "E-Stop signal released; latch remains active");
+                    return;
+                }
+
+            // If already latched, don't stop again
+                if (estop_latched_)
+                {
+                    return;
+                }
+
+                // Activate the E-Stop latch
+                estop_latched_ = true;
+
+                RCLCPP_WARN(get_logger(), "E-STOP ACTIVATED");
+
+                // Stop all joint motion through the backend
+                try
+                {
+                    hal_->stop(); 
+                }
+
+                catch (const std::exception & e)
+                {
+                    RCLCPP_FATAL(get_logger(), "E-Stop backend failure: %s", e.what());
+                }
+        }
+
+
+
+            void on_clear_estop(const std::shared_ptr<std_srvs::srv::Trigger::Request> request,
+                std::shared_ptr<std_srvs::srv::Trigger::Response> response){
+                    (void)request; // Trigger has an empty request
+
+                // Do not clear while the E-Stop signal is still active
+                if (estop_signal_active_)
+                    {
+                    response->success = false;
+                    response->message = "Cannot clear: E-Stop signal is still active";
+
+                    RCLCPP_WARN(get_logger(), "%s", response->message.c_str());
+                    return;
+                    }
+
+                // Clear the latch only through this service
+                estop_latched_ = false;
+                command_received_ = false;
+                watchdog_triggered_ = false;
+
+                response->success = true;
+                response->message = "E-Stop latch cleared. Arm is ready for new commands.";
+
+                RCLCPP_INFO(get_logger(), "%s", response->message.c_str());
+    }
             
             // ================================
             // Callback: incoming joint command
             // ================================
             void on_cmd_joint(const sensor_msgs::msg::JointState::SharedPtr msg)
             {
+                // If E-Stop is latched, ignore all incoming commands until cleared
+                if (estop_latched_)
+                {
+                    RCLCPP_WARN(get_logger(), "Ignoring joint command: E-Stop is latched");
+                    return;
+                }
+
+
                 // Validate the message has at least names and positions
                 if (msg->name.empty() || msg->position.empty())
                 {
@@ -138,6 +249,8 @@ namespace rover_arm
                     return;
                 }
 
+        
+
                 // Match names from the message to joint IDs in the HAL
                 // This allows partial commands - e.g., commanding only the shoulder
                 for (size_t i = 0; i < msg->name.size(); ++i)
@@ -153,6 +266,12 @@ namespace rover_arm
                     try
                     {
                         hal_->set_joint_command(joint_id, msg->position[i]);
+
+                        last_command_time_ = std::chrono::steady_clock::now();
+                        command_received_ = true;
+                        watchdog_triggered_ = false;
+
+
                         RCLCPP_DEBUG(
                             get_logger(),
                             "Commanded joint '%s' to %.4f rad",
@@ -166,7 +285,15 @@ namespace rover_arm
             }
 
             void on_cmd_joint_relative(const sensor_msgs::msg::JointState::SharedPtr msg)
-            {
+            {   
+                // If E-Stop is latched, ignore all incoming commands until cleared
+
+                if (estop_latched_)
+                {
+                    RCLCPP_WARN(get_logger(), "Ignoring relative joint command: E-Stop is latched");
+                    return;
+                }
+                
                 if (msg->name.empty() || msg->position.empty())
                 {
                     RCLCPP_WARN(get_logger(), "Received empty cmd_joint_relative message, ignoring.");
@@ -179,9 +306,14 @@ namespace rover_arm
                     return;
                 }
 
+        
+
+
                 for (size_t i = 0; i < msg->name.size(); ++i)
                 {
                     int joint_id = get_joint_id_by_name(msg->name[i]);
+
+                    
                     if (joint_id < 0)
                     {
                         RCLCPP_WARN(get_logger(), "Unknown joint name '%s', skipping", msg->name[i].c_str());
@@ -191,11 +323,22 @@ namespace rover_arm
                     try
                     {
                         hal_->move_joint_relative(joint_id, msg->position[i]);  // position field holds the delta
+
+                        // Update the watchdog timer
+                       last_command_time_ = std::chrono::steady_clock::now();
+                       command_received_ = true;
+                       watchdog_triggered_ = false;
+
+
                     } catch (const std::exception & e) {
                         RCLCPP_ERROR(get_logger(), "HAL error on joint '%s': %s", msg->name[i].c_str(), e.what());
                     }
                 }
             }
+
+
+
+            
 
             // ================================
             // Timer callback: publish feedback at fixed rate
@@ -222,6 +365,82 @@ namespace rover_arm
                     RCLCPP_WARN(get_logger(), "Arm health check failed - check motor status");
                 }
             }
+
+
+            void check_watchdog()
+            {
+        
+                // E-Stop takes priority
+                if (estop_latched_)
+                {
+                return;
+                }
+
+                // Don't trigger before receiving the first command
+                if (!command_received_ || watchdog_triggered_)
+                {
+                    return;
+                }
+
+                auto elapsed = std::chrono::steady_clock::now() - last_command_time_;
+
+                if (elapsed >= watchdog_timeout_)
+                {
+                watchdog_triggered_ = true;
+
+                RCLCPP_ERROR(
+                get_logger(),
+                "WATCHDOG TIMEOUT: No arm commands received"
+            );
+
+                try
+                {
+                    hal_->stop();
+                }
+
+            catch (const std::exception & e)
+            {
+            RCLCPP_FATAL(
+                get_logger(),
+                "Watchdog stop failure: %s",
+                e.what()
+            );
+        }
+
+        publish_watchdog_diagnostic();
+        }
+    }
+
+        // Publish diagnostic alert
+        void publish_watchdog_diagnostic(){
+
+            diagnostic_msgs::msg::DiagnosticArray diagnostic;
+
+            diagnostic.header.stamp = this->now();
+
+            diagnostic_msgs::msg::DiagnosticStatus status;
+
+            status.name = "arm_command_watchdog";
+            status.hardware_id = "rover_arm";
+            status.level = diagnostic_msgs::msg::DiagnosticStatus::ERROR;
+            status.message = "No arm command received for 200ms. Arm stopped.";
+
+            diagnostic_msgs::msg::KeyValue value;
+            value.key = "timeout_ms";
+            value.value = "200";
+
+            status.values.push_back(value);
+
+            diagnostic.status.push_back(status);
+
+            RCLCPP_INFO(
+            get_logger(),
+            "Publishing watchdog diagnostic to /diagnostics"
+        );
+
+
+            diagnostics_pub_->publish(diagnostic);
+    }
 
             // ================================
             // Helper: map joint name to joint ID
@@ -250,11 +469,39 @@ namespace rover_arm
             
             rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr joint_state_pub_;
             rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr health_pub_;
+            rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diagnostics_pub_;
             rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr cmd_joint_sub_;
             rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr cmd_joint_relative_sub_;
             rclcpp::TimerBase::SharedPtr feedback_timer_;
+
+
+            // E-Stop state
+            bool estop_latched_ = false;
+            bool estop_signal_active_ = false;
+
+            // E-Stop subscriber and clear service
+            rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr estop_sub_;
+            rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr clear_estop_srv_;
+
+
+            // Watchdog state
+            std::chrono::steady_clock::time_point last_command_time_;
+
+            bool watchdog_triggered_ = false;
+            bool command_received_ = false;
+
+            // Watchdog timer
+            rclcpp::TimerBase::SharedPtr watchdog_timer_;
+
+            // 200ms timeout
+            const std::chrono::milliseconds watchdog_timeout_{200};
+
+
+        
      };
-} // namespace rover_arm
+     
+// namespace rover_arm
+    }
 
 // ================================
 // Main entry point

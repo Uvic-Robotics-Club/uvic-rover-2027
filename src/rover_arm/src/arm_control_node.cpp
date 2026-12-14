@@ -257,7 +257,7 @@ namespace rover_arm
                 {
                     RCLCPP_FATAL(get_logger(), "E-Stop backend failure: %s", e.what());
                 }
-        }
+            }
 
 
 
@@ -284,7 +284,7 @@ namespace rover_arm
                 response->message = "E-Stop latch cleared. Arm is ready for new commands.";
 
                 RCLCPP_INFO(get_logger(), "%s", response->message.c_str());
-    }
+            }
             
             // ================================
             // Callback: incoming joint command
@@ -314,13 +314,11 @@ namespace rover_arm
                         msg->name.size(),
                         msg->position.size()
                     );
+                    
                     return;
                 }
 
-                watchdog_triggered_ = false;
-                note_command_received();
-
-                cancel_ik_goal("cmd_joint");
+               bool command_sent = false;
 
                 // Match names from the message to joint IDs in the HAL
                 // This allows partial commands - e.g., commanding only the shoulder
@@ -337,8 +335,7 @@ namespace rover_arm
                     try
                     {
                         hal_->set_joint_command(joint_id, msg->position[i]);
-                       
-
+                        command_sent = true;
 
                         RCLCPP_DEBUG(
                             get_logger(),
@@ -346,9 +343,18 @@ namespace rover_arm
                             msg->name[i].c_str(),
                             msg->position[i]
                         );
+
                     } catch (const std::exception & e) {
                         RCLCPP_ERROR(get_logger(), "HAL error on joint '%s': %s", msg->name[i].c_str(), e.what());
                     }
+                }
+
+                if (command_sent)
+                {
+                    cancel_ik_goal("cmd_joint");
+
+                    watchdog_triggered_ = false;
+                    note_command_received();
                 }
             }
 
@@ -374,10 +380,7 @@ namespace rover_arm
                     return;
                 }
 
-                watchdog_triggered_ = false;
-                note_command_received();
-
-                cancel_ik_goal("cmd_joint_relative");
+                bool command_sent = false;
 
                 for (size_t i = 0; i < msg->name.size(); ++i)
                 {
@@ -393,13 +396,21 @@ namespace rover_arm
                     try
                     {
                         hal_->move_joint_relative(joint_id, msg->position[i]);  // position field holds the delta
-
+                        command_sent = true;
                 
 
 
                     } catch (const std::exception & e) {
                         RCLCPP_ERROR(get_logger(), "HAL error on joint '%s': %s", msg->name[i].c_str(), e.what());
                     }
+                }
+
+                if (command_sent)
+                {
+                    cancel_ik_goal("cmd_joint_relative");
+
+                    watchdog_triggered_ = false;
+                    note_command_received();
                 }
             }
 
@@ -433,11 +444,13 @@ namespace rover_arm
             void on_cmd_ik_pose(const geometry_msgs::msg::PoseStamped::SharedPtr msg)
             {
 
+                // If E-Stop is latched, ignore all incoming commands until cleared
                 if (estop_latched_)
                 {
                     RCLCPP_WARN(get_logger(), "Ignoring IK goal: E-Stop is latched");
                     return;
                 }
+
 
                 watchdog_triggered_ = false;
                 note_command_received();
@@ -583,6 +596,10 @@ namespace rover_arm
                     return false;
                 }
 
+                // A successful IK-generated joint command counts as fresh arm activity.
+                note_command_received();
+                watchdog_triggered_ = false;
+
                 auto status_msg = std_msgs::msg::String();
                 status_msg.data = "IK OK";
                 ik_status_pub_->publish(status_msg);
@@ -656,6 +673,7 @@ namespace rover_arm
                 if (elapsed >= watchdog_timeout_)
                 {
                 watchdog_triggered_ = true;
+                ik_goal_active_ = false;
 
                 RCLCPP_ERROR(
                 get_logger(),
@@ -677,6 +695,7 @@ namespace rover_arm
         }
 
         publish_watchdog_diagnostic();
+        
         }
     }
 

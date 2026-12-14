@@ -120,6 +120,7 @@ install(PROGRAMS
 if (BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
   find_package(ament_cmake_gtest REQUIRED)
+  find_package(launch_testing_ament_cmake REQUIRED)
 
   # sim_backend tests
   ament_add_gtest(test_sim_backend
@@ -158,6 +159,12 @@ if (BUILD_TESTING)
     rclcpp
     geometry_msgs
     ament_index_cpp
+  )
+
+
+   add_launch_test(test/test_arm_safety.py
+    TIMEOUT 600
+    ENV ROS_DOMAIN_ID=77
   )
 endif()
 

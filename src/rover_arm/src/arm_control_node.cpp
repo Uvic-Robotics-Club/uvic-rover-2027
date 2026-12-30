@@ -199,7 +199,7 @@ namespace rover_arm
 
 
                 
-                // Check watchdog every 200ms
+                // Check watchdog every 10ms to see if the timeout has been exceeded
                 watchdog_timer_ = this->create_wall_timer(
                 10ms,
                 std::bind(&ArmControlNode::check_watchdog, this)
@@ -228,14 +228,14 @@ namespace rover_arm
                 // Remember whether the E-Stop signal is currently active
                 estop_signal_active_ = msg->data;
 
-            // If the signal is released, keep the latch active
+                // If the signal is released, keep the latch active
                 if (!msg->data)
                 {
                     RCLCPP_INFO(get_logger(), "E-Stop signal released; latch remains active");
                     return;
                 }
 
-            // If already latched, don't stop again
+                // If already latched, don't stop again
                 if (estop_latched_)
                 {
                     return;
@@ -520,8 +520,7 @@ namespace rover_arm
             // Returns true if IK succeeded and the joints were commanded.
             bool solve_and_send(const geometry_msgs::msg::PoseStamped & target)
             {
-
-
+                
                 if (estop_latched_ || watchdog_triggered_) {
                     return false;
                 }
@@ -596,9 +595,9 @@ namespace rover_arm
                     return false;
                 }
 
-                // A successful IK-generated joint command counts as fresh arm activity.
-                note_command_received();
-                watchdog_triggered_ = false;
+                // A successful IK-generated joint command counts as fresh arm activity. (deleting this for now)
+                //note_command_received();
+                //watchdog_triggered_ = false;
 
                 auto status_msg = std_msgs::msg::String();
                 status_msg.data = "IK OK";
@@ -667,19 +666,26 @@ namespace rover_arm
                 {
                     return;
                 }
+                
 
+                // takes the difference between the current time and the last command time
                 auto elapsed = std::chrono::steady_clock::now() - last_command_time_;
 
+                // If no command has been received for the timeout duration, trigger the watchdog
                 if (elapsed >= watchdog_timeout_)
                 {
                 watchdog_triggered_ = true;
                 ik_goal_active_ = false;
 
+
+                // Log an error and stop the arm
                 RCLCPP_ERROR(
                 get_logger(),
                 "WATCHDOG TIMEOUT: No arm commands received"
             );
 
+
+                // Stop the arm through the HAL
                 try
                 {
                     hal_->stop();
@@ -804,6 +810,7 @@ namespace rover_arm
      };
      
 // namespace rover_arm
+
     }
 
 // ================================

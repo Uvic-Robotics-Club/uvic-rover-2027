@@ -166,6 +166,7 @@ if (BUILD_TESTING)
     TIMEOUT 600
     ENV ROS_DOMAIN_ID=77
   )
+
 endif()
 
 ament_package()

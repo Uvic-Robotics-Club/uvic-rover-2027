@@ -19,6 +19,8 @@ find_package(std_msgs REQUIRED)
 find_package(tinyxml2_vendor REQUIRED)
 find_package(TinyXML2 REQUIRED)
 find_package(ament_index_cpp REQUIRED)
+find_package(std_srvs REQUIRED)
+find_package(diagnostic_msgs REQUIRED)
 find_package(kdl_parser REQUIRED)
 find_package(orocos_kdl_vendor REQUIRED)
 find_package(geometry_msgs REQUIRED)
@@ -72,6 +74,8 @@ ament_target_dependencies(arm_control_node
   rclcpp
   sensor_msgs
   std_msgs
+  std_srvs
+  diagnostic_msgs
   geometry_msgs
 )
 
@@ -116,6 +120,7 @@ install(PROGRAMS
 if (BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
   find_package(ament_cmake_gtest REQUIRED)
+  find_package(launch_testing_ament_cmake REQUIRED)
 
   # sim_backend tests
   ament_add_gtest(test_sim_backend
@@ -155,6 +160,13 @@ if (BUILD_TESTING)
     geometry_msgs
     ament_index_cpp
   )
+
+
+   add_launch_test(test/test_arm_safety.py
+    TIMEOUT 600
+    ENV ROS_DOMAIN_ID=77
+  )
+
 endif()
 
 ament_package()

@@ -71,5 +71,9 @@ namespace rover_arm
 
             // Home the arm to its default position
             virtual void home() = 0;
+
+
+            // Stop all motion immediately
+            virtual void stop() = 0;
     };
 } // namespace rover_arm

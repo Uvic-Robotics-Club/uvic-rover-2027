@@ -174,4 +174,26 @@ namespace rover_arm
         set_all_joints(home_positions);
     }
 
+
+    void SimBackend::stop()
+    {
+        RCLCPP_INFO(node_->get_logger(), "E-Stop: stopping all joint trajectories");
+
+        for(int i = 0; i < ArmHAL::NUM_JOINTS; ++i)
+        {
+            JointTraj & tj = traj_[i];
+
+            // Hold the joint at its current simulated position
+            tj.start_pos = joint_positions_[i];
+            tj.target_pos = joint_positions_[i];
+
+            // Reset trajectory timing
+            tj.duration_s = 0.0;
+            tj.elapsed_s = 0.0;
+
+            // Cancel the trajectory
+            tj.active = false;
+        }
+    }
+
 } // namespace rover_arm    

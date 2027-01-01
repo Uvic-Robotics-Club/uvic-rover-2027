@@ -28,6 +28,7 @@ namespace rover_arm
             bool is_motion_complete() const;
             bool is_healthy() override;
             void home() override;
+            void stop() override;
 
         private:
             void trajectory_tick();  // called by the timer at 50 Hz
